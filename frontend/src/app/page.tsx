@@ -306,7 +306,17 @@ function VnindexChart({ data, dark }: { data: VnindexPoint[]; dark: boolean }) {
   const ma20Path = linePath((d) => d.ma20);
   const ma50Path = linePath((d) => d.ma50);
 
-  const yTicks = [minP, (minP + maxP) / 2, maxP];
+  const yPrecision = maxP - minP < 12 ? 1 : 0;
+  const rawYTicks = [minP, minP + (maxP - minP) / 3, minP + ((maxP - minP) * 2) / 3, maxP];
+  const yTicks: number[] = [];
+  const seenLabels = new Set<string>();
+  rawYTicks.forEach((tv) => {
+    const lbl = tv.toFixed(yPrecision);
+    if (!seenLabels.has(lbl)) {
+      seenLabels.add(lbl);
+      yTicks.push(tv);
+    }
+  });
   const xIdxs = [0, Math.floor(slice.length / 2), slice.length - 1];
 
   const activeIdx =
@@ -552,7 +562,7 @@ function VnindexChart({ data, dark }: { data: VnindexPoint[]; dark: boolean }) {
               fontFamily={MONO}
               fill={dark ? "#A3B8CC" : "#334155"}
             >
-              {tv.toFixed(0)}
+              {tv.toFixed(yPrecision)}
             </text>
           </g>
         ))}
@@ -1726,12 +1736,12 @@ export default function HomePage() {
     border: "none",
     borderBottom: `2px solid ${isActive ? "var(--g)" : "transparent"}`,
     cursor: "pointer",
-    padding: "7px 2px",
+    padding: "6px 2px",
     color: isActive ? "var(--ink)" : "var(--mut)",
     fontFamily: MONO,
-    fontSize: 10.5,
+    fontSize: 9.8,
     fontWeight: isActive ? 800 : 600,
-    letterSpacing: ".03em",
+    letterSpacing: ".02em",
     textTransform: "uppercase",
     transition: "color .2s, border-color .2s",
     whiteSpace: "nowrap",
@@ -1743,10 +1753,10 @@ export default function HomePage() {
     border: "1px solid var(--bd)",
     color: "var(--ink)",
     fontFamily: MONO,
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: 600,
-    letterSpacing: ".04em",
-    padding: "5px 9px",
+    letterSpacing: ".03em",
+    padding: "4px 7px",
     borderRadius: 7,
     cursor: "pointer",
     whiteSpace: "nowrap",
@@ -3475,12 +3485,14 @@ export default function HomePage() {
                 </div>
 
                 <div className="salx-sub p-3">
-                  <div style={{ fontFamily: MONO, fontSize: 9.5, color: "var(--mut)" }}>ĐỘ PHỦ TÀI SẢN</div>
+                  <div style={{ fontFamily: MONO, fontSize: 9.5, color: "var(--mut)" }}>ĐỘ PHỦ TÀI SẢN &amp; CỬA SỔ ĐO</div>
                   <div className="font-mono-num mt-1 text-lg font-extrabold">
                     {Object.keys(positions).filter((s) => positions[s] > 0).length} tài sản
                   </div>
                   <div style={{ fontFamily: MONO, fontSize: 10, color: "var(--mut)", marginTop: 2 }}>
-                    Hỗ trợ HOSE + ETF + HNX + UPCoM
+                    {(bundle.extended_assets?.length || 0) > 0
+                      ? `HOSE (${bundle.discovery.length}) + ${bundle.extended_assets?.length} ETF/HNX/UPCoM • Cửa sổ ${bundle.quant_client_data?.dates_130d?.length || 130}/${bundle.sessions_count}p`
+                      : `Phạm vi ${bundle.discovery.length} mã HOSE • Cửa sổ VaR ${bundle.quant_client_data?.dates_130d?.length || 130}/${bundle.sessions_count}p`}
                   </div>
                 </div>
               </div>
@@ -3721,7 +3733,9 @@ export default function HomePage() {
               >
                 <div>
                   <label style={{ display: "block", fontFamily: MONO, fontSize: 9.5, color: "var(--mut)", marginBottom: 4 }}>
-                    MÃ THÊM (HOSE + ETF + HNX + UPCoM)
+                    {(bundle.extended_assets?.length || 0) > 0
+                      ? "MÃ THÊM (HOSE + ETF + HNX + UPCoM)"
+                      : `MÃ THÊM (${bundle.discovery.length} CỔ PHIẾU HOSE)`}
                   </label>
                   <select
                     value={newPosSym}
@@ -5112,7 +5126,7 @@ export default function HomePage() {
               </div>
 
               <div className="salx-card p-5">
-                <SectionLabel>02 / KIỂM ĐỊNH MÔ HÌNH RỦI RO VaR LỊCH SỬ 95% (257 PHIÊN)</SectionLabel>
+                <SectionLabel>02 / KIỂM ĐỊNH MÔ HÌNH RỦI RO VaR LỊCH SỬ 95% ({bundle.sessions_count} PHIÊN)</SectionLabel>
                 <p style={{ fontSize: 12, color: "var(--mut)", marginBottom: 14 }}>
                   Tách biệt hoàn toàn khỏi kiểm định tín hiệu: So sánh mức lỗ thực tế hàng ngày của danh mục với ngưỡng VaR 95% dự báo từ cửa sổ trượt 120 phiên trước đó.
                 </p>
@@ -5258,25 +5272,31 @@ export default function HomePage() {
                   </thead>
                   <tbody>
                     <tr style={{ borderBottom: "1px solid var(--bd-soft)" }}>
-                      <td className="p-2.5 font-bold" style={{ color: "var(--cyan)" }}>1. Giao dịch & Quan sát</td>
+                      <td className="p-2.5 font-bold" style={{ color: "var(--cyan)" }}>1a. Giao dịch &amp; Quan sát</td>
                       <td className="p-2.5">Chỉ số, Độ rộng toàn sàn (Tăng/Giảm)</td>
                       <td className="p-2.5">Khí áp thị trường</td>
                       <td className="p-2.5">NEO API (/market/intradayMarketIndex) • Dự phòng: SSI indexSummary</td>
-                      <td className="p-2.5" style={{ color: "var(--g)" }}>Đã xác minh: Trả về đủ 91 tăng / 206 giảm toàn sàn HOSE (UTC+7)</td>
+                      <td className="p-2.5" style={{ color: "var(--g)" }}>
+                        {bundle.breadth_counts
+                          ? `Đã xác minh: ${bundle.breadth_counts.advances} tăng / ${bundle.breadth_counts.declines} giảm (${bundle.breadth_scope})`
+                          : bundle.breadth_scope}
+                      </td>
                     </tr>
                     <tr style={{ borderBottom: "1px solid var(--bd-soft)" }}>
-                      <td className="p-2.5 font-bold" style={{ color: "var(--cyan)" }}>1. Vi cấu trúc Sổ lệnh</td>
-                      <td className="p-2.5">Bid/Ask 3 bước giá & Khối ngoại</td>
+                      <td className="p-2.5 font-bold" style={{ color: "var(--cyan)" }}>1b. Vi cấu trúc Sổ lệnh</td>
+                      <td className="p-2.5">Bid/Ask 3 bước giá &amp; Khối ngoại</td>
                       <td className="p-2.5">OBI, Spread, Chi phí khớp lệnh ước tính</td>
-                      <td className="p-2.5">NEO WebSocket (stockInfo) & REST (/stock/stockDetail)</td>
+                      <td className="p-2.5">NEO WebSocket (stockInfo) &amp; REST (/stock/stockDetail)</td>
                       <td className="p-2.5" style={{ color: "var(--gold)" }}>Đã khớp Schema 100% (xử lý chuỗi ATO/ATC); tự động fallback khi đổi IP động</td>
                     </tr>
                     <tr style={{ borderBottom: "1px solid var(--bd-soft)" }}>
                       <td className="p-2.5 font-bold" style={{ color: "var(--g)" }}>2. Dữ liệu Nghiên cứu</td>
-                      <td className="p-2.5">Chuỗi OHLCV 257 phiên</td>
+                      <td className="p-2.5">Chuỗi OHLCV {bundle.sessions_count} phiên</td>
                       <td className="p-2.5">VaR lịch sử 95%, ES, Beta, Tương quan, MA20/50</td>
                       <td className="p-2.5">SSI FastConnect API v3 (get_ohlc_1day_historical) + SQLite</td>
-                      <td className="p-2.5" style={{ color: "var(--g)" }}>Đã đồng bộ 14,649 bản ghi • Đồng nhất đơn vị VNĐ nguyên (VD: 50,200 đ)</td>
+                      <td className="p-2.5" style={{ color: "var(--g)" }}>
+                        Đã đồng bộ {(bundle.sessions_count * (bundle.discovery.length + (bundle.extended_assets?.length || 0) + 2)).toLocaleString("vi-VN")} bản ghi • Đồng nhất đơn vị VNĐ nguyên
+                      </td>
                     </tr>
                     <tr>
                       <td className="p-2.5 font-bold" style={{ color: "var(--org)" }}>3. Dữ liệu Doanh nghiệp</td>
@@ -5308,7 +5328,7 @@ export default function HomePage() {
                   },
                   {
                     q: "4. Đo lường rủi ro danh mục (Phương pháp & Giả định VaR/ES)",
-                    a: "Chọn VaR lịch sử 95% & Tổn thất kỳ vọng ES 95% (1 ngày, không tái cân bằng nội ngày) trên cửa sổ 130–257 phiên làm phương pháp chính; bổ sung VaR tham số và Đóng góp rủi ro biên để đối chiếu.",
+                    a: `Chọn VaR lịch sử 95% & Tổn thất kỳ vọng ES 95% (1 ngày, không tái cân bằng nội ngày) trên cửa sổ ${bundle.quant_client_data?.dates_130d?.length || 130} phiên gần nhất (trong tổng ${bundle.sessions_count} phiên lịch sử); bổ sung VaR tham số và Đóng góp rủi ro biên để đối chiếu.`,
                   },
                   {
                     q: "5. Tính khả thi khớp lệnh (Giới hạn Sổ lệnh 3 mức giá)",
@@ -5316,7 +5336,7 @@ export default function HomePage() {
                   },
                   {
                     q: "6. Kiểm định ngoài mẫu & 7. Độ ổn định vận hành",
-                    a: "Tách riêng Kiểm định Tín hiệu (vào lệnh T+1 chống nhìn trước tương lai, trừ phí 0.3%) và Kiểm định VaR (136 phiên ngoài mẫu). Kiến trúc 2 nguồn dữ liệu giúp hệ thống luôn chạy mượt ngay cả khi 1 API mất kết nối hoặc khác IP.",
+                    a: `Tách riêng Kiểm định Tín hiệu (vào lệnh T+1 chống nhìn trước tương lai, trừ phí 0.3%) và Kiểm định VaR (${bundle.validation.risk_model_validation.test_days} phiên ngoài mẫu). Kiến trúc 2 nguồn dữ liệu giúp hệ thống luôn chạy mượt ngay cả khi 1 API mất kết nối hoặc khác IP.`,
                   },
                 ].map((item) => (
                   <div key={item.q} className="salx-sub p-3.5">
@@ -5537,7 +5557,7 @@ export default function HomePage() {
               <strong style={{ color: "var(--ink)", fontFamily: MONO }}>
                 PHƯƠNG PHÁP ĐỊNH LƯỢNG, GIỚI HẠN & TUYÊN BỐ MIỄN TRỪ:
               </strong>{" "}
-              {bundle.disclaimer} Chuỗi dữ liệu lịch sử 257 phiên từ SSI FastConnect API v3 & cấu trúc sổ lệnh/thị trường từ VPBankS NEO API. Điểm PORI sử dụng Winsorization [2.5%, 97.5%] và Xếp hạng phân vị; mã thiếu dữ liệu BCTC được chuẩn hóa lại trọng số trên các trụ cột khả dụng (không gán 0 điểm).
+              {bundle.disclaimer} Chuỗi dữ liệu lịch sử {bundle.sessions_count} phiên từ SSI FastConnect API v3 &amp; cấu trúc sổ lệnh/thị trường từ VPBankS NEO API. Điểm PORI sử dụng Winsorization [2.5%, 97.5%] và Xếp hạng phân vị; mã thiếu dữ liệu BCTC được chuẩn hóa lại trọng số trên các trụ cột khả dụng (không gán 0 điểm).
             </div>
           </div>
         </footer>

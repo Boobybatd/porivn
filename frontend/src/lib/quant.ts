@@ -539,13 +539,13 @@ export function evaluateClientOrderBook(
         ? ((avgPrice - midPrice) / midPrice) * 100
         : ((midPrice - avgPrice) / midPrice) * 100
       : 0;
+  const roundedCostPct = Number(Math.max(0, rawCostPct).toFixed(3));
   const feeTaxPct = side === "buy" ? 0.15 : 0.25;
 
   const note = sufficient
-    ? `Đủ độ sâu 3 bước giá để khớp toàn bộ ${orderValueVnd.toLocaleString("vi-VN")} đ. Tách riêng Độ trượt giá sổ lệnh (${Math.max(
-        0,
-        rawCostPct
-      ).toFixed(3)}%) và Phí/Thuế giả định (${feeTaxPct.toFixed(2)}%).`
+    ? `Đủ độ sâu 3 bước giá để khớp toàn bộ ${orderValueVnd.toLocaleString("vi-VN")} đ. Tách riêng Độ trượt giá sổ lệnh (${roundedCostPct.toFixed(
+        3
+      )}%) và Phí/Thuế giả định (${feeTaxPct.toFixed(2)}%).`
     : `CẢNH BÁO GIỚI HẠN ĐỘ SÂU: Quy mô lệnh (${orderValueVnd.toLocaleString(
         "vi-VN"
       )} đ) vượt quá tổng 3 bước giá (${Math.round(filledVnd).toLocaleString(
@@ -565,7 +565,7 @@ export function evaluateClientOrderBook(
     filled_value_vnd: Math.round(filledVnd),
     filled_shares: Math.round(filledShares),
     estimated_avg_price: Number(avgPrice.toFixed(1)),
-    estimated_cost_pct: Number(Math.max(0, rawCostPct).toFixed(4)),
+    estimated_cost_pct: roundedCostPct,
     fee_tax_pct: feeTaxPct,
     sufficient_depth: sufficient,
     level_fills: levelFills,
@@ -819,21 +819,81 @@ export interface RebalanceSuggestionResult {
   var_after_pct: number;
   hhi_before: number;
   hhi_after: number;
+  max_sector_pct_after: number;
   recommended_cash_vnd: number;
   projected_positions: Record<string, number>;
   projected_cash_vnd: number;
   summary: string;
 }
 
-function projectSimplexWithCap(weights: number[], maxCap: number): number[] {
-  const w = weights.map((x) => Math.max(0.02, Math.min(maxCap, x)));
+function buildFeasibleStartWeights(
+  syms: string[],
+  sigmas: number[],
+  secByIdx: string[],
+  minStockW: number,
+  maxStockW: number,
+  sectorCap: number
+): number[] {
+  const n = syms.length;
+  const secMembers: Record<string, number[]> = {};
+  secByIdx.forEach((sec, i) => {
+    secMembers[sec] = secMembers[sec] || [];
+    secMembers[sec].push(i);
+  });
+  const secs = Object.keys(secMembers);
+  const effectiveSecCap = secs.length >= 3 ? sectorCap : 1.0 / Math.max(1, secs.length) + 0.001;
+
+  // Allocate sector budgets equally first, capped by effectiveSecCap & max capacity of members
+  const secMaxCap: Record<string, number> = {};
+  const secMinCap: Record<string, number> = {};
+  const secBudget: Record<string, number> = {};
+  secs.forEach((s) => {
+    secMaxCap[s] = Math.min(effectiveSecCap, secMembers[s].length * maxStockW);
+    secMinCap[s] = secMembers[s].length * minStockW;
+    secBudget[s] = Math.min(secMaxCap[s], Math.max(secMinCap[s], 1 / secs.length));
+  });
+
   for (let iter = 0; iter < 15; iter++) {
-    const sum = w.reduce((a, b) => a + b, 0);
-    if (sum <= 0) break;
-    for (let i = 0; i < w.length; i++) w[i] = Math.min(maxCap, w[i] / sum);
+    const sumB = secs.reduce((a, s) => a + secBudget[s], 0);
+    const diff = 1.0 - sumB;
+    if (Math.abs(diff) < 1e-7) break;
+    const room = secs.reduce(
+      (a, s) => a + (diff > 0 ? Math.max(0, secMaxCap[s] - secBudget[s]) : Math.max(0, secBudget[s] - secMinCap[s])),
+      0
+    );
+    if (room <= 1e-9) break;
+    secs.forEach((s) => {
+      const cap = diff > 0 ? Math.max(0, secMaxCap[s] - secBudget[s]) : Math.max(0, secBudget[s] - secMinCap[s]);
+      secBudget[s] += diff * (cap / room);
+    });
   }
-  const finalSum = w.reduce((a, b) => a + b, 0);
-  return finalSum > 0 ? w.map((x) => x / finalSum) : weights;
+
+  // Inside each sector, distribute budget proportionally by inverse volatility (1/sigma) within [minStockW, maxStockW]
+  const w = new Array(n).fill(minStockW);
+  secs.forEach((s) => {
+    const idxs = secMembers[s];
+    const invSum = idxs.reduce((a, i) => a + 1 / sigmas[i], 0);
+    idxs.forEach((i) => {
+      w[i] = Math.max(minStockW, Math.min(maxStockW, (secBudget[s] * (1 / sigmas[i])) / invSum));
+    });
+    for (let iter = 0; iter < 10; iter++) {
+      const cur = idxs.reduce((a, i) => a + w[i], 0);
+      const diff = secBudget[s] - cur;
+      if (Math.abs(diff) < 1e-7) break;
+      const room = idxs.reduce(
+        (a, i) => a + (diff > 0 ? Math.max(0, maxStockW - w[i]) : Math.max(0, w[i] - minStockW)),
+        0
+      );
+      if (room <= 1e-9) break;
+      idxs.forEach((i) => {
+        const cap = diff > 0 ? Math.max(0, maxStockW - w[i]) : Math.max(0, w[i] - minStockW);
+        w[i] += diff * (cap / room);
+      });
+    }
+  });
+
+  const tot = w.reduce((a, b) => a + b, 0);
+  return tot > 0 ? w.map((x) => x / tot) : syms.map(() => 1 / n);
 }
 
 export function computeRebalanceSuggestions(
@@ -858,7 +918,6 @@ export function computeRebalanceSuggestions(
   const n = syms.length;
   const nSessions = returnsMap[syms[0]].length;
 
-  // Individual daily std dev and covariance matrix
   const means = syms.map((s) => returnsMap[s].reduce((a, b) => a + b, 0) / nSessions);
   const sigmas = syms.map((s, idx) => {
     const m = means[idx];
@@ -881,97 +940,271 @@ export function computeRebalanceSuggestions(
     }
   }
 
-  let w = syms.map((_, i) => 1 / sigmas[i]);
-  w = projectSimplexWithCap(w, 0.45);
+  const secByIdx = syms.map((s) => vnSectorName(assetMap[s]?.sector));
+  const distinctSecs = Array.from(new Set(secByIdx));
+  // If user holds >= 3 distinct sectors, enforce hard 40% cap on equity; if < 3 sectors, enforce 40% cap on total NAV via cash
+  const enforceEqSectorCap = distinctSecs.length >= 3;
+  const hardSecLimit = enforceEqSectorCap ? sectorCap : 1.0;
 
-  if (objective === "MIN_VAR" || objective === "TARGET_VAR") {
-    // Projected gradient descent on portfolio variance w^T Sigma w
-    for (let step = 0; step < 60; step++) {
-      const grad = syms.map((_, i) => {
-        let g = 0;
-        for (let j = 0; j < n; j++) g += 2 * cov[i][j] * w[j];
-        return g;
-      });
-      const stepSize = 250;
-      w = projectSimplexWithCap(
-        w.map((wi, i) => wi - stepSize * grad[i]),
-        0.45
-      );
-    }
-  }
+  const minStockW = Math.min(0.04, 0.4 / n);
+  const maxStockW = Math.min(0.38, Math.max(0.28, 1.4 / n));
 
-  // Soft-enforce sector weight cap across held equities
-  const secIndices: Record<string, number[]> = {};
-  syms.forEach((s, i) => {
-    const sec = vnSectorName(assetMap[s]?.sector);
-    secIndices[sec] = secIndices[sec] || [];
-    secIndices[sec].push(i);
-  });
-  Object.values(secIndices).forEach((idxs) => {
-    if (idxs.length < syms.length) {
-      const secSum = idxs.reduce((acc, i) => acc + w[i], 0);
-      if (secSum > sectorCap) {
-        const scale = sectorCap / secSum;
-        idxs.forEach((i) => {
-          w[i] *= scale;
-        });
+  const calcSectorSums = (weights: number[]) => {
+    const sums: Record<string, number> = {};
+    weights.forEach((wi, i) => {
+      sums[secByIdx[i]] = (sums[secByIdx[i]] || 0) + wi;
+    });
+    return sums;
+  };
+
+  const portVariance = (weights: number[]) => {
+    let v = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        v += weights[i] * weights[j] * cov[i][j];
       }
     }
-  });
-  const wSum = w.reduce((a, b) => a + b, 0);
-  w = w.map((x) => x / wSum);
+    return v;
+  };
 
-  // Determine target equity budget vs cash buffer
-  let targetEquityBudget = equityTotal;
-  if (objective === "TARGET_VAR") {
-    const pureEqPositions: Record<string, number> = {};
-    syms.forEach((s, i) => {
-      pureEqPositions[s] = Math.round(totalNav * w[i]);
-    });
-    const pureHealth = computeClientPortfolioHealth(pureEqPositions, 0, returnsMap, assetMap);
-    const pureVarPct = (pureHealth?.hist_var_95_pct || 0.025) * 100;
-    const scaleRatio = pureVarPct > targetVarPct ? Math.max(0.25, targetVarPct / pureVarPct) : 1.0;
-    targetEquityBudget = Math.round(totalNav * scaleRatio);
+  const portHistVar95Pct = (weights: number[], eqRatio: number) => {
+    const arr: number[] = new Array(nSessions);
+    for (let t = 0; t < nSessions; t++) {
+      let r = 0;
+      for (let i = 0; i < n; i++) {
+        r += eqRatio * weights[i] * (returnsMap[syms[i]][t] ?? 0);
+      }
+      arr[t] = r;
+    }
+    arr.sort((a, b) => a - b);
+    const qIdx = Math.max(0, Math.floor(0.05 * arr.length));
+    return Math.max(0, -arr[qIdx]) * 100;
+  };
+
+  const objectiveCost = (weights: number[]) => {
+    if (objective === "RISK_PARITY") {
+      const pv = Math.max(1e-12, portVariance(weights));
+      let err = 0;
+      const targetRc = 1 / n;
+      for (let i = 0; i < n; i++) {
+        let marg = 0;
+        for (let j = 0; j < n; j++) marg += cov[i][j] * weights[j];
+        const rc = (weights[i] * marg) / pv;
+        err += (rc - targetRc) * (rc - targetRc);
+      }
+      return err;
+    }
+    // MIN_VAR or TARGET_VAR: minimize empirical variance + historical VaR tail risk + light HHI penalty
+    const eqRatio = Math.min(1, equityTotal / Math.max(1, totalNav));
+    const hv = portHistVar95Pct(weights, eqRatio) / 100;
+    const hhi = weights.reduce((a, x) => a + x * x, 0);
+    return portVariance(weights) + 0.15 * hv * hv + 1.5e-5 * hhi;
+  };
+
+  let w = buildFeasibleStartWeights(syms, sigmas, secByIdx, minStockW, maxStockW, hardSecLimit);
+
+  // Pairwise Feasible Coordinate Descent (strictly maintains min/max stock bounds and sector <= 40% at every step!)
+  const stepSizes = [0.05, 0.025, 0.01, 0.005, 0.002];
+  let bestCost = objectiveCost(w);
+
+  for (const step of stepSizes) {
+    let improved = true;
+    let guard = 0;
+    while (improved && guard < 40) {
+      improved = false;
+      guard++;
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          if (i === j) continue;
+          if (w[i] + step > maxStockW + 1e-9 || w[j] - step < minStockW - 1e-9) continue;
+          const sums = calcSectorSums(w);
+          if (secByIdx[i] !== secByIdx[j] && (sums[secByIdx[i]] || 0) + step > hardSecLimit + 1e-9) {
+            continue;
+          }
+          const cand = [...w];
+          cand[i] += step;
+          cand[j] -= step;
+          const c = objectiveCost(cand);
+          if (c < bestCost - 1e-12) {
+            w = cand;
+            bestCost = c;
+            improved = true;
+          }
+        }
+      }
+    }
   }
 
-  const trades: RebalanceTradeItem[] = [];
-  const projectedPositions: Record<string, number> = {};
-
-  syms.forEach((s, i) => {
-    const currVnd = positions[s];
-    const idealVnd = targetEquityBudget * w[i];
-    const price = assetMap[s]?.close_price || 0;
-    let deltaVnd = idealVnd - currVnd;
-    let deltaShares = price > 0 ? Math.round(deltaVnd / price) : 0;
-    // HOSE/HNX 100-share board lot rounding
-    const lots = price > 0 ? Math.round(deltaShares / 100) : 0;
-    if (price > 0) {
-      deltaShares = lots * 100;
-      deltaVnd = deltaShares * price;
+  // Calibrate equity vs cash budget
+  let targetEquityBudget = equityTotal;
+  if (!enforceEqSectorCap) {
+    // When < 3 sectors exist, limit each sector to <= 40% of TOTAL NAV by adjusting equity budget
+    const maxSecShare = Math.max(...Object.values(calcSectorSums(w)));
+    if (maxSecShare > 0) {
+      targetEquityBudget = Math.min(targetEquityBudget, Math.round(totalNav * (sectorCap / maxSecShare)));
     }
-    const nextVnd = Math.max(0, Math.round(currVnd + deltaVnd));
-    projectedPositions[s] = nextVnd;
+  }
+  if (objective === "TARGET_VAR") {
+    const currentEqRatio = Math.min(0.98, equityTotal / Math.max(1, totalNav));
+    const effectiveTargetPct = Math.min(targetVarPct, before.hist_var_95_pct * 100);
+    let chosenRatio = 0.15;
+    // Never spend existing cash buffer to inflate VaR; only reduce equity ratio if needed to satisfy VaR <= target
+    for (let r = currentEqRatio; r >= 0.15; r -= 0.02) {
+      if (portHistVar95Pct(w, r) <= Math.max(0.2, effectiveTargetPct - 0.04)) {
+        chosenRatio = r;
+        break;
+      }
+    }
+    targetEquityBudget = Math.min(
+      enforceEqSectorCap ? equityTotal : targetEquityBudget,
+      Math.round(totalNav * chosenRatio)
+    );
+  }
 
-    const action: "MUA" | "BÁN" | "GIỮ" =
-      Math.abs(deltaVnd) < 2_000_000 || (price > 0 && lots === 0) ? "GIỮ" : deltaVnd > 0 ? "MUA" : "BÁN";
-    trades.push({
-      symbol: s,
-      sector: vnSectorName(assetMap[s]?.sector),
-      action,
-      lots_100: Math.abs(lots),
-      delta_shares: deltaShares,
-      delta_vnd: Math.round(deltaVnd),
-      current_vnd: Math.round(currVnd),
-      target_vnd: nextVnd,
-      current_weight_pct: Number(((currVnd / Math.max(1, totalNav)) * 100).toFixed(1)),
-      target_weight_pct: Number(((nextVnd / Math.max(1, totalNav)) * 100).toFixed(1)),
-    });
+  // Convert weights to 100-share lots cleanly
+  const targetLots: Record<string, number> = {};
+  const lotStepVnd: Record<string, number> = {};
+  syms.forEach((s, i) => {
+    const price = assetMap[s]?.close_price || 0;
+    const idealVnd = targetEquityBudget * w[i];
+    if (price > 0) {
+      const lots = Math.max(0, Math.round(idealVnd / (price * 100)));
+      targetLots[s] = lots;
+      lotStepVnd[s] = price * 100;
+    } else {
+      targetLots[s] = 0;
+      lotStepVnd[s] = 0;
+    }
   });
 
+  const buildPositionsFromLots = (lotsMap: Record<string, number>) => {
+    const out: Record<string, number> = {};
+    syms.forEach((s) => {
+      const price = assetMap[s]?.close_price || 0;
+      out[s] = price > 0 ? Math.round(lotsMap[s] * 100 * price) : Math.round(targetEquityBudget / n);
+    });
+    return out;
+  };
+
+  // Post-Rounding Hard Repair Loop:
+  // 1) Guarantee EVERY sector weight <= sectorCap (40.0%) when enforceEqSectorCap is true (or <= 40% NAV otherwise)
+  for (let rep = 0; rep < 200; rep++) {
+    const posNow = buildPositionsFromLots(targetLots);
+    const eqNow = Object.values(posNow).reduce((a, b) => a + b, 0);
+    if (eqNow <= 0) break;
+
+    const secTotals: Record<string, number> = {};
+    syms.forEach((s) => {
+      const sec = vnSectorName(assetMap[s]?.sector);
+      secTotals[sec] = (secTotals[sec] || 0) + posNow[s];
+    });
+    const denom = enforceEqSectorCap ? eqNow : totalNav;
+    const violating = Object.entries(secTotals)
+      .filter(([, val]) => val / denom > sectorCap + 1e-6)
+      .sort((a, b) => b[1] - a[1]);
+    if (violating.length === 0) break;
+
+    const [badSec] = violating[0];
+    // Pick the stock in badSec with highest position/volatility to trim 1 lot (100 shares)
+    const badSyms = syms
+      .filter((s) => vnSectorName(assetMap[s]?.sector) === badSec && targetLots[s] > 0)
+      .sort((a, b) => {
+        const va = posNow[a] * sigmas[syms.indexOf(a)];
+        const vb = posNow[b] * sigmas[syms.indexOf(b)];
+        return vb - va;
+      });
+    if (badSyms.length === 0) break;
+    const trimSym = badSyms[0];
+    targetLots[trimSym] = Math.max(0, targetLots[trimSym] - 1);
+
+    // If not TARGET_VAR and we have an under-cap lower-vol sector stock, reallocate that cash cleanly without breaking sector cap
+    if (objective !== "TARGET_VAR" && enforceEqSectorCap) {
+      const candidates = syms
+        .filter((s) => {
+          const sec = vnSectorName(assetMap[s]?.sector);
+          if (sec === badSec || lotStepVnd[s] <= 0) return false;
+          const nextEq = eqNow - lotStepVnd[trimSym] + lotStepVnd[s];
+          const nextSecVal = (secTotals[sec] || 0) + lotStepVnd[s];
+          return nextSecVal / nextEq <= sectorCap - 0.005 && (posNow[s] + lotStepVnd[s]) / nextEq <= maxStockW + 0.03;
+        })
+        .sort((a, b) => sigmas[syms.indexOf(a)] - sigmas[syms.indexOf(b)]);
+      if (candidates.length > 0) {
+        targetLots[candidates[0]] += 1;
+      }
+    }
+  }
+
+  // 2) For TARGET_VAR: ensure post-rounding VaR 95% is strictly <= targetVarPct (trimming highest-risk lots if needed)
+  if (objective === "TARGET_VAR") {
+    for (let rep = 0; rep < 200; rep++) {
+      const posNow = buildPositionsFromLots(targetLots);
+      const eqNow = Object.values(posNow).reduce((a, b) => a + b, 0);
+      const cashNow = Math.max(0, totalNav - eqNow);
+      const hNow = computeClientPortfolioHealth(posNow, cashNow, returnsMap, assetMap);
+      if (!hNow || hNow.hist_var_95_pct * 100 <= targetVarPct) break;
+
+      // Pick lot to trim: prefer stock with highest component risk AND whose removal keeps all remaining sectors <= 40%
+      const denomEq = Math.max(1, eqNow);
+      const secTotals: Record<string, number> = {};
+      syms.forEach((s) => {
+        const sec = vnSectorName(assetMap[s]?.sector);
+        secTotals[sec] = (secTotals[sec] || 0) + posNow[s];
+      });
+      const ranked = syms
+        .filter((s) => targetLots[s] > 0)
+        .sort((a, b) => (hNow.component_risk_pct?.[b] ?? 0) - (hNow.component_risk_pct?.[a] ?? 0));
+      if (ranked.length === 0) break;
+
+      // Pick first ranked symbol that doesn't push another sector > 40% if avoidable
+      const safePick =
+        ranked.find((s) => {
+          if (!enforceEqSectorCap) return true;
+          const nextEq = denomEq - lotStepVnd[s];
+          if (nextEq <= 0) return true;
+          const trimSec = vnSectorName(assetMap[s]?.sector);
+          return Object.entries(secTotals).every(([sec, val]) => {
+            const nextVal = sec === trimSec ? val - lotStepVnd[s] : val;
+            return nextVal / nextEq <= sectorCap + 1e-6;
+          });
+        }) || ranked[0];
+
+      targetLots[safePick] = Math.max(0, targetLots[safePick] - 1);
+    }
+  }
+
+  const projectedPositions = buildPositionsFromLots(targetLots);
   const projectedEq = Object.values(projectedPositions).reduce((a, b) => a + b, 0);
   const projectedCash = Math.max(0, Math.round(totalNav - projectedEq));
   const after = computeClientPortfolioHealth(projectedPositions, projectedCash, returnsMap, assetMap);
 
+  const trades: RebalanceTradeItem[] = syms.map((s) => {
+    const currVnd = positions[s];
+    const nextVnd = projectedPositions[s];
+    const price = assetMap[s]?.close_price || 0;
+    const rawDelta = nextVnd - currVnd;
+    const deltaLots = price > 0 ? Math.round(rawDelta / (price * 100)) : 0;
+    const deltaShares = deltaLots === 0 ? 0 : deltaLots * 100;
+    const adjDeltaVnd = price > 0 ? deltaShares * price : rawDelta;
+    const action: "MUA" | "BÁN" | "GIỮ" =
+      deltaLots === 0 || Math.abs(adjDeltaVnd) < 500_000 ? "GIỮ" : deltaLots > 0 ? "MUA" : "BÁN";
+
+    return {
+      symbol: s,
+      sector: vnSectorName(assetMap[s]?.sector),
+      action,
+      lots_100: Math.abs(deltaLots),
+      delta_shares: deltaShares,
+      delta_vnd: Math.round(adjDeltaVnd),
+      current_vnd: Math.round(currVnd),
+      target_vnd: nextVnd,
+      current_weight_pct: Number(((currVnd / Math.max(1, totalNav)) * 100).toFixed(1)),
+      target_weight_pct: Number(((nextVnd / Math.max(1, totalNav)) * 100).toFixed(1)),
+    };
+  });
+
+  const maxSectorAfterPct = after
+    ? Number((Math.max(0, ...Object.values(after.sector_weights)) * 100).toFixed(1))
+    : 0;
   const varBeforePct = Number((before.hist_var_95_pct * 100).toFixed(2));
   const varAfterPct = Number(((after?.hist_var_95_pct ?? before.hist_var_95_pct) * 100).toFixed(2));
   const hhiAfter = after?.hhi_stock ?? before.hhi_stock;
@@ -981,7 +1214,11 @@ export function computeRebalanceSuggestions(
       ? "Minimum Variance (Giảm phương sai tối đa)"
       : objective === "RISK_PARITY"
         ? "Risk Parity (Cân bằng đóng góp rủi ro 1/σ)"
-        : `Target VaR ≤ ${targetVarPct.toFixed(1)}%/ngày`;
+        : `Giảm VaR ≤ ${targetVarPct.toFixed(1)}%/ngày`;
+
+  const secScopeText = enforceEqSectorCap
+    ? `trần ngành tối đa ${maxSectorAfterPct}% ≤ ${(sectorCap * 100).toFixed(0)}%`
+    : `trần ngành tính theo tổng NAV (vì danh mục chỉ có ${distinctSecs.length} ngành)`;
 
   return {
     objective,
@@ -990,10 +1227,11 @@ export function computeRebalanceSuggestions(
     var_after_pct: varAfterPct,
     hhi_before: before.hhi_stock,
     hhi_after: hhiAfter,
+    max_sector_pct_after: maxSectorAfterPct,
     recommended_cash_vnd: projectedCash,
     projected_positions: projectedPositions,
     projected_cash_vnd: projectedCash,
-    summary: `Chiến lược ${objLabel} (làm tròn lô 100 CP, trần ngành ≤ ${(sectorCap * 100).toFixed(0)}%): VaR 95% dự kiến từ ${varBeforePct}% → ${varAfterPct}%, HHI từ ${before.hhi_stock.toFixed(3)} → ${hhiAfter.toFixed(3)}.`,
+    summary: `Chiến lược ${objLabel} (lô 100 CP HOSE, ${secScopeText}): VaR 95% từ ${varBeforePct}% → ${varAfterPct}%, HHI từ ${before.hhi_stock.toFixed(3)} → ${hhiAfter.toFixed(3)}.`,
   };
 }
 

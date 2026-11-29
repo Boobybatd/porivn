@@ -139,12 +139,12 @@ body {
 
 /* Sticky Header — Sleek Single-Row Desktop Layout */
 .app-hdr {
-  min-height: 58px;
+  min-height: 56px;
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: center;
-  gap: 12px;
-  padding: 8px 22px;
+  gap: 8px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--gd);
   background: var(--hdr);
   -webkit-backdrop-filter: blur(16px);
@@ -158,32 +158,26 @@ body {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 14px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.app-hdr-nav::-webkit-scrollbar {
-  display: none;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .app-hdr-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: nowrap;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1080px) {
   .app-hdr {
     grid-template-columns: 1fr;
-    padding: 10px 16px;
-    gap: 8px;
+    padding: 8px 14px;
+    gap: 6px;
   }
   .app-hdr-nav {
     justify-content: flex-start;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
   }
   .app-hdr-actions {
