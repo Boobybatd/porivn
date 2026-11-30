@@ -62,7 +62,7 @@ const LOCAL_WORKSPACE_KEY = "pori_guest_workspace_v1";
 type TabId = "regime" | "discovery" | "portfolio" | "orderbook" | "validation" | "guide";
 
 const MONO = "'JetBrains Mono', monospace";
-const DISPLAY = "'Be Vietnam Pro', sans-serif";
+const DISPLAY = "'Bricolage Grotesque', sans-serif";
 
 const REGIME_VN_MAP: Record<string, string> = {
   Positive: "Tích cực (Thuận lợi)",
