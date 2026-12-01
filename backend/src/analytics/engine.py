@@ -70,8 +70,9 @@ def apply_live_neo_intraday_overlay(
     neo_mkt: Optional[Dict[str, Any]],
     neo_stocks: Dict[str, Dict[str, Any]],
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Overlay live intraday VPBankS NEO prices/volumes onto OHLCV pivots for true real-time scoring."""
-    if not neo_mkt or "NEO" not in str(neo_mkt.get("source", "")):
+    """Overlay live intraday prices/volumes (VPBankS NEO or SSI Intraday 1H fallback) onto OHLCV pivots."""
+    src = str(neo_mkt.get("source", "")) if neo_mkt else ""
+    if not neo_mkt or ("NEO" not in src and "SSI_INTRADAY" not in src):
         return closes, volumes, values
 
     # Determine NEO trading session date (prefer explicit YYYY-MM-DD in trading_session tag)
@@ -420,7 +421,12 @@ def build_full_snapshot_bundle(
         advances = int((latest_c[universe_syms] > prev_c[universe_syms]).sum())
         declines = int((latest_c[universe_syms] < prev_c[universe_syms]).sum())
         no_change = int((latest_c[universe_syms] == prev_c[universe_syms]).sum())
-        breadth_scope = f"Rổ đại diện {len(universe_syms)} mã thanh khoản cao (SSI OHLCV)"
+        is_ssi_live = bool(neo_mkt and "SSI_INTRADAY" in str(neo_mkt.get("source", "")))
+        breadth_scope = (
+            f"Rổ đại diện {len(universe_syms)} mã dẫn dắt HOSE (SSI Intraday 1H)"
+            if is_ssi_live
+            else f"Rổ đại diện {len(universe_syms)} mã thanh khoản cao (SSI OHLCV)"
+        )
         foreign_net = 0.0
 
     idx_vol = volumes["VNINDEX"].dropna()

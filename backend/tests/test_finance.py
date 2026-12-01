@@ -185,6 +185,27 @@ def test_neo_intraday_overlay():
     assert float(c2.loc["2026-11-30", "HPG"]) == 20300.0
     assert float(v2.loc["2026-11-30", "HPG"]) == 6e6
 
+    # Also verify SSI_INTRADAY_1H fallback overlay advances latest date cleanly
+    ssi_mkt = {
+        "source": "SSI_INTRADAY_1H",
+        "captured_at": "2026-12-01T14:30:00+07:00",
+        "index_value": 1671.83,
+        "total_volume": 386e6,
+        "total_value": 6.4e12,
+    }
+    ssi_stocks = {
+        "HPG": {
+            "trading_session": "2026-12-01|SSI_1H",
+            "last_price": 20500.0,
+            "total_volume": 7e6,
+            "total_value": 140e9,
+        }
+    }
+    c3, _, _ = apply_live_neo_intraday_overlay(closes, volumes, values, ssi_mkt, ssi_stocks)
+    assert str(c3.index[-1]) == "2026-12-01"
+    assert float(c3.loc["2026-12-01", "VNINDEX"]) == 1671.83
+    assert float(c3.loc["2026-12-01", "HPG"]) == 20500.0
+
 
 def test_sector_neutral_and_regime_adaptive_scores():
     df = pd.DataFrame(

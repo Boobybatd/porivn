@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT_DIR / "backend"))
 
 from src.analytics.engine import export_snapshot_json
 from src.data.db import init_db, insert_market_snapshot, now_vn_iso
-from src.data.ssi_client import fetch_ssi_historical_ohlcv
+from src.data.ssi_client import fetch_ssi_historical_ohlcv, fetch_ssi_intraday_1h_overlay
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,6 +72,10 @@ def main() -> None:
     collect_ssi_market_summary()
     logger.info("Refreshing recent OHLCV bars from SSI FastConnect v3...")
     fetch_ssi_historical_ohlcv(lookback_days=30)
+    try:
+        fetch_ssi_intraday_1h_overlay()
+    except Exception as exc:
+        logger.warning("Optional SSI 1H live intraday skipped: %s", exc)
     out = export_snapshot_json()
     logger.info("Updated snapshot JSON at: %s", out)
 

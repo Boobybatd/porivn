@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT_DIR / "backend"))
 
 from src.analytics.engine import export_snapshot_json
 from src.data.db import get_connection, init_db, insert_market_snapshot, insert_stock_snapshots
-from src.data.ssi_client import fetch_ssi_historical_ohlcv, load_universe
+from src.data.ssi_client import fetch_ssi_historical_ohlcv, fetch_ssi_intraday_1h_overlay, load_universe
 from src.neo_api.client import NeoAPIClient
 
 logging.basicConfig(
@@ -170,7 +170,11 @@ def run_neo_sync_cycle(neo_client: NeoAPIClient, symbols: list[str], sync_ssi_eo
         except Exception:
             pass
     except Exception as exc:
-        logger.warning("NEO REST unavailable on current IP/session (%s); falling back to SSI + cached snapshots.", exc)
+        logger.warning("NEO REST unavailable on current IP/session (%s); falling back to SSI Intraday 1H overlay...", exc)
+        try:
+            fetch_ssi_intraday_1h_overlay()
+        except Exception as ssi_exc:
+            logger.warning("SSI Intraday 1H fallback skipped: %s", ssi_exc)
 
     if sync_ssi_eod:
         try:
